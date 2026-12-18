@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=240, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Niko en Rabbit R1</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 240px; height: 282px; overflow: hidden; background: #101418; color: #f4f7f5;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 282px; padding: 8px; gap: 6px; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  h1 { font-size: 17px; font-weight: 700; letter-spacing: .2px; }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: #8a94a0; }
+  #dot.ok { background: #39d98a; } #dot.busy { background: #ffb340; } #dot.err { background: #ff5c5c; }
+  #status { font-size: 11px; color: #aeb9c2; min-height: 14px; }
+  #reply { flex: 1; overflow-y: auto; background: #1a2129; border: 1px solid #2b3642; border-radius: 12px;
+    padding: 8px; font-size: 14px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+  #you { font-size: 11px; color: #9fd8bb; min-height: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row { display: flex; gap: 6px; }
+  button { border: 0; border-radius: 12px; padding: 10px 6px; font-size: 14px; font-weight: 650;
+    background: #26313d; color: #f4f7f5; cursor: pointer; }
+  button:active { transform: scale(.98); }
+  button:disabled { opacity: .45; }
+  #talk { flex: 2; background: #fe5000; color: #fff; font-size: 16px; padding: 13px 6px; }
+  #talk.rec { background: #c21807; }
+  #photo { flex: 1; }
+  input { width: 100%; border: 1px solid #2b3642; border-radius: 10px; background: #141a21; color: #f4f7f5;
+    padding: 8px; font-size: 13px; }
+  #pairBox { display: none; flex-direction: column; gap: 6px; }
+  #pairBox.show { display: flex; }
+  video { display: none; width: 100%; height: 120px; object-fit: cover; border-radius: 12px; background: #000; }
+  video.show { display: block; }
+  .hint { font-size: 10px; color: #7f8b96; text-align: center; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header><h1>Niko</h1><div id="dot"></div></header>
+  <div id="status">Iniciando…</div>
+  <div id="you"></div>
+  <video id="cam" autoplay playsinline muted></video>
+  <div id="reply">Mantén pulsado el botón lateral y habla, o toca «Hablar». También puedes mandar una foto.</div>
+
+  <div id="pairBox">
+    <input id="pairCode" inputmode="numeric" autocomplete="one-time-code" placeholder="Código de emparejado">
+    <button id="pairBtn">Emparejar con mi puente</button>
+  </div>
+
+  <div class="row">
+    <button id="talk">🎙 Hablar</button>
+    <button id="photo">📷 Foto</button>
+  </div>
+  <div class="row">
+    <input id="text" placeholder="Escribe a Niko…" style="flex:1">
+    <button id="send">Enviar</button>
+  </div>
+  <div class="hint">Rueda: desplaza la respuesta · Sin borrar rabbitOS</div>
+</div>
+
+<script>
+"use strict";
+/*
+ * Niko en Rabbit R1 — prototipo de Creation (rabbitOS, sin borrar ni desbloquear).
+ *
+ * Seguridad: aquí NO va ningún token de Muse (token SDK), ni secreto del puente.
+ * La Creation se aloja en una URL HTTPS pública: cualquiera con el QR puede
+ * instalarla, así que el código es público por diseño. El secreto de
+ * dispositivo se obtiene una sola vez con un código de emparejado efímero y
+ * se guarda en creationStorage.secure (cifrado, aislado por plugin).
+ *
+ * Configura BRIDGE_URL con el hostname HTTPS de tu puente (túnel) antes de
+ * alojarla. Déjalo vacío para modo demo local (mock, sin red).
+ */
+const BRIDGE_URL = ""; // p. ej. "https://r1-puente.tudominio.es"
+const MOCK = !BRIDGE_URL;
+
+const $ = (id) => document.getElementById(id);
+const els = { dot: $("dot"), status: $("status"), you: $("you"), reply: $("reply"),
+  talk: $("talk"), photo: $("photo"), text: $("text"), send: $("send"),
+  pairBox: $("pairBox"), pairCode: $("pairCode"), pairBtn: $("pairBtn"), cam: $("cam") };
+
+let deviceSecret = null;
+let listening = false;
+let busy = false;
+let camStream = null;
+let pendingPhoto = null; // dataURL JPEG listo para enviar con la siguiente pregunta
+
+function setStatus(text, state) {
+  els.status.textContent = text;
+  els.dot.className = state || "";
+}
+function showReply(text) {
+  els.reply.textContent = text;
+  els.reply.scrollTop = 0;
+}
+
+/* ---------- almacenamiento seguro (con fallback para navegador de escritorio) ---------- */
+const store = {
+  async get(key) {
+    try {
+      if (window.creationStorage && window.creationStorage.secure) {
+        const v = await window.creationStorage.secure.getItem(key);
+        return v ? atob(v) : null;
+      }
+    } catch (e) { /* sigue al fallback */ }
+    return MOCK ? localStorage.getItem("r1niko:" + key) : null;
+  },
+  async set(key, value) {
+    try {
+      if (window.creationStorage && window.creationStorage.secure) {
+        await window.creationStorage.secure.setItem(key, btoa(value));
+        return;
+      }
+    } catch (e) { /* sigue al fallback */ }
+    if (MOCK) localStorage.setItem("r1niko:" + key, value);
+    else throw new Error("almacenamiento seguro no disponible");
+  },
+  async remove(key) {
+    try {
+      if (window.creationStorage && window.creationStorage.secure) {
+        await window.creationStorage.secure.removeItem(key);
+      }
+    } catch (e) { /* nada que borrar */ }
+    localStorage.removeItem("r1niko:" + key);
+  }
+};
+
+/* ---------- voz de salida (TTS) ----------
+ * Vía comunitaria documentada: PluginMessageHandler con useLLM:false y
+ * wantsR1Response:true lee el texto tal cual. OJO: el ejemplo oficial usa
+ * useLLM:true, y entonces responde el LLM de Rabbit, no lee tu texto.
+ * Hay que verificarlo en el dispositivo; si no lee literal, el plan B es
+ * que el puente devuelva audio TTS y reproducirlo con <audio>.
+ */
+let speakTimers = [];
+function speak(text) {
+  speakTimers.forEach(clearTimeout);
+  speakTimers = [];
+  const clean = String(text || "").replace(/[*_`#>]/g, "").trim();
+  if (!clean) return;
+  const chunks = clean.match(/[^.!?…]+[.!?…]*/g) || [clean];
+  let delay = 0;
+  for (const chunk of chunks) {
+    const part = chunk.trim().slice(0, 280);
+    if (!part) continue;
+    speakTimers.push(setTimeout(() => {
+      if (typeof PluginMessageHandler !== "undefined") {
+        PluginMessageHandler.postMessage(JSON.stringify({
+          message: part, useLLM: false, wantsR1Response: true, wantsJournalEntry: false
+        }));
+      } else if ("speechSynthesis" in window) {
+        const u = new SpeechSynthesisUtterance(part);
+        u.lang = "es-ES";
+        speechSynthesis.speak(u);
+      }
+    }, delay));
+    delay += Math.max(1200, part.length * 65);
+  }
+}
+
+/* ---------- puente ---------- */
+async function bridge(path, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(BRIDGE_URL + path, {
+      method: body ? "POST" : "GET",
+      headers: Object.assign(body ? { "Content-Type": "application/json" } : {},
+        deviceSecret ? { "Authorization": "Bearer " + deviceSecret } : {}),
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== "/pair") {
+      deviceSecret = null;
+      await store.remove("device_secret");
+      els.pairBox.classList.add("show");
+      throw new Error("secreto revocado: vuelve a emparejar");
+    }
+    if (!res.ok && res.status !== 202) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function askBridge(text) {
+  const { job_id } = await bridge("/ask", { text, image: pendingPhoto || undefined });
+  const deadline = Date.now() + 240000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const job = await bridge("/jobs/" + job_id);
+    if (job.status === "done") return job.reply;
+    if (job.status === "error") throw new Error(job.error || "error del puente");
+    setStatus(job.status === "running" ? "Niko está pensando…" : "En cola…", "busy");
+  }
+  throw new Error("sin respuesta en 4 minutos; míralo en el chat");
+}
+
+async function pair() {
+  const code = els.pairCode.value.trim();
+  if (!code) return;
+  setStatus("Emparejando…", "busy");
+  try {
+    const data = await bridge("/pair", { code });
+    deviceSecret = data.device_secret;
+    await store.set("device_secret", deviceSecret);
+    els.pairBox.classList.remove("show");
+    setStatus("Emparejado. Listo.", "ok");
+    showReply("Ya estamos conectados. Mantén pulsado el botón lateral y habla.");
+  } catch (e) {
+    setStatus("Emparejado fallido: " + e.message, "err");
+  }
+}
+
+async function ask(text) {
+  text = String(text || "").trim();
+  if ((!text && !pendingPhoto) || busy) return;
+  if (!text) text = "¿Qué ves en esta foto?";
+  els.you.textContent = "Tú: " + text;
+  busy = true;
+  els.talk.disabled = els.photo.disabled = els.send.disabled = true;
+  setStatus("Niko está pensando…", "busy");
+  try {
+    let reply;
+    if (MOCK) {
+      await new Promise((r) => setTimeout(r, 900));
+      reply = "Modo demo (sin puente): he recibido «" + text + "»" +
+        (pendingPhoto ? " con una foto adjunta." : ".") +
+        " Cuando el puente esté activo, esto lo responderá Niko de verdad.";
+    } else {
+      if (!deviceSecret) { els.pairBox.classList.add("show"); throw new Error("falta emparejar"); }
+      reply = await askBridge(text);
+    }
+    pendingPhoto = null;
+    showReply(reply);
+    setStatus("Listo.", "ok");
+    speak(reply);
+  } catch (e) {
+    showReply("No he podido contactar con Niko: " + e.message);
+    setStatus("Error de conexión.", "err");
+  } finally {
+    busy = false;
+    els.talk.disabled = els.photo.disabled = els.send.disabled = false;
+  }
+}
+
+/* ---------- voz de entrada (STT de Rabbit) ----------
+ * CreationVoiceHandler.postMessage('start'|'stop'); la transcripción llega
+ * en window.onPluginMessage como { message:'sttEnded', transcript:'…' }.
+ * Está documentado por la comunidad, no en el reference oficial: verificar
+ * en el dispositivo. La transcripción pasa por la nube de Rabbit.
+ */
+function startListening() {
+  if (listening || busy) return;
+  if (typeof CreationVoiceHandler === "undefined") {
+    setStatus("STT no disponible aquí: escribe o prueba en el R1.", "err");
+    els.text.focus();
+    return;
+  }
+  listening = true;
+  els.talk.classList.add("rec");
+  els.talk.textContent = "■ Soltar";
+  setStatus("Escuchando… suelta para enviar.", "busy");
+  CreationVoiceHandler.postMessage("start");
+}
+function stopListening() {
+  if (!listening) return;
+  listening = false;
+  els.talk.classList.remove("rec");
+  els.talk.textContent = "🎙 Hablar";
+  setStatus("Transcribiendo…", "busy");
+  if (typeof CreationVoiceHandler !== "undefined") CreationVoiceHandler.postMessage("stop");
+}
+
+const DIAG = new URLSearchParams(location.search).has("diag");
+window.onPluginMessage = function (data) {
+  if (!data) return;
+  if (DIAG) els.you.textContent = "diag: " + JSON.stringify(data).slice(0, 160);
+  const transcript = data.transcript ||
+    (data.data && (() => { try { return JSON.parse(data.data).transcript; } catch (e) { return null; } })());
+  if (data.type === "sttEnded" || data.message === "sttEnded" || transcript) {
+    if (transcript && transcript.trim()) ask(transcript);
+    else setStatus("No te he oído. Inténtalo otra vez.", "err");
+  }
+  // Las respuestas del LLM de Rabbit (data.message) se ignoran a propósito:
+  // quien responde es Niko a través del puente, no el asistente de Rabbit.
+};
+
+/* ---------- foto (cámara web estándar) ---------- */
+async function togglePhoto() {
+  if (camStream) { capturePhoto(); return; }
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 640 } },
+      audio: false
+    });
+    els.cam.srcObject = camStream;
+    els.cam.classList.add("show");
+    els.photo.textContent = "📸 Dispara";
+    setStatus("Apunta y toca «Dispara».", "busy");
+  } catch (e) {
+    setStatus("Cámara no disponible: " + e.message, "err");
+  }
+}
+function capturePhoto() {
+  const v = els.cam;
+  if (!v.videoWidth || !v.videoHeight) {
+    setStatus("La cámara aún no da imagen; espera un segundo.", "err");
+    return;
+  }
+  const side = Math.min(v.videoWidth || 640, v.videoHeight || 640, 640);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = side;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(v, ((v.videoWidth || side) - side) / 2, ((v.videoHeight || side) - side) / 2,
+    side, side, 0, 0, side, side);
+  pendingPhoto = canvas.toDataURL("image/jpeg", 0.8);
+  camStream.getTracks().forEach((t) => t.stop());
+  camStream = null;
+  els.cam.classList.remove("show");
+  els.photo.textContent = "📷 Foto";
+  setStatus("Foto lista. Habla o escribe tu pregunta.", "ok");
+}
+
+/* ---------- controles del R1 ---------- */
+window.addEventListener("longPressStart", startListening);
+window.addEventListener("longPressEnd", stopListening);
+window.addEventListener("scrollUp", () => { els.reply.scrollTop -= 40; });
+window.addEventListener("scrollDown", () => { els.reply.scrollTop += 40; });
+
+els.talk.addEventListener("pointerdown", () => { startListening(); });
+els.talk.addEventListener("pointerup", stopListening);
+els.talk.addEventListener("pointerleave", stopListening);
+els.photo.addEventListener("click", togglePhoto);
+els.send.addEventListener("click", () => { ask(els.text.value); els.text.value = ""; });
+els.text.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { ask(els.text.value); els.text.value = ""; }
+});
+els.pairBtn.addEventListener("click", pair);
+
+/* ---------- arranque ---------- */
+(async function init() {
+  if (MOCK) {
+    setStatus("Modo demo local (sin puente).", "ok");
+    return;
+  }
+  deviceSecret = await store.get("device_secret");
+  if (deviceSecret) setStatus("Conectado a tu puente.", "ok");
+  else {
+    els.pairBox.classList.add("show");
+    setStatus("Introduce el código de emparejado del puente.", "busy");
+  }
+})();
+</script>
+</body>
+</html>
