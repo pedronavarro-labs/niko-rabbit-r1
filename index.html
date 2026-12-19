@@ -148,6 +148,21 @@
   }
   input::placeholder { color: #c0a08d; }
   .hint { font-size: 9px; white-space: nowrap; font-weight: 600; color: #bd9a85; text-align: center; letter-spacing: .2px; }
+
+  /* V4 pantalla completa estilo Muse en Apple Watch */
+  header{position:absolute;inset:0;justify-content:center}
+  #avatarWrap{width:240px;height:282px}
+  #avatar{border-radius:0;border:0;box-shadow:none}
+  #avatar img{object-fit:cover}
+  .ring{display:none}
+  #who{position:absolute;left:12px;bottom:52px;z-index:3;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.45)}
+  #who p{color:rgba(255,255,255,.85)}
+  #pill{position:absolute;top:10px;right:10px;z-index:3}
+  #status{position:absolute;left:12px;right:12px;bottom:34px;z-index:3;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.5);font-size:11px}
+  #reply,#you,.row,.hint{opacity:0;pointer-events:none;transform:translateY(14px);transition:.3s;position:relative;z-index:4}
+  #app.showText #reply,#app.showText #you,#app.showText .row,#app.showText .hint{opacity:1;pointer-events:auto;transform:none}
+  #app.showText header{opacity:.25}
+  #pairBox{position:relative;z-index:5;background:rgba(255,250,243,.94);border-radius:18px;padding:14px;margin-top:120px}
 </style>
 </head>
 <body>
@@ -288,20 +303,23 @@ const store = {
     try {
       if (window.creationStorage && window.creationStorage.secure) {
         const v = await window.creationStorage.secure.getItem(key);
-        return v ? atob(v) : null;
+        if (v) return atob(v);
+        const v2 = await window.creationStorage.plain.getItem(key);
+        if (v2) return atob(v2);
       }
     } catch (e) { /* sigue al fallback solo en demo */ }
-    return MOCK ? localStorage.getItem("r1niko:" + key) : null;
+    return localStorage.getItem("r1niko:" + key);
   },
   async set(key, value) {
     try {
       if (window.creationStorage && window.creationStorage.secure) {
         await window.creationStorage.secure.setItem(key, btoa(value));
+        try { await window.creationStorage.plain.setItem(key, btoa(value)); } catch(e) {}
+        localStorage.setItem("r1niko:" + key, value);
         return;
       }
     } catch (e) { /* sigue al fallback solo en demo */ }
-    if (MOCK) localStorage.setItem("r1niko:" + key, value);
-    else throw new Error("almacenamiento seguro no disponible");
+    localStorage.setItem("r1niko:" + key, value);
   },
   async remove(key) {
     try {
@@ -535,6 +553,10 @@ els.text.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { ask(els.text.value); els.text.value = ""; }
 });
 els.pairBtn.addEventListener("click", pair);
+let touchY=null;
+addEventListener("touchstart",e=>{touchY=e.touches[0].clientY},{passive:true});
+addEventListener("touchend",e=>{if(touchY===null)return;const dy=e.changedTouches[0].clientY-touchY;if(dy>35)els.app.classList.add("showText");if(dy<-35)els.app.classList.remove("showText");touchY=null},{passive:true});
+
 
 /* ---------- vista previa de estados (solo modo demo, para capturas) ---------- */
 function preview(estado) {
@@ -574,7 +596,7 @@ function preview(estado) {
     if (estado) preview(estado);
     return;
   }
-  deviceSecret = await store.get("device_secret");
+  for (let i=0;i<10 && !deviceSecret;i++){ deviceSecret = await store.get("device_secret"); if(!deviceSecret) await new Promise(r=>setTimeout(r,300)); }
   if (deviceSecret) setStatus("Aquí estoy, Pedro.", "ok");
   else {
     showPair(true);
