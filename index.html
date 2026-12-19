@@ -153,7 +153,7 @@
   header{position:absolute;inset:0;justify-content:center}
   #avatarWrap{width:240px;height:282px}
   #avatar{border-radius:0;border:0;box-shadow:none}
-  #avatar img{object-fit:cover}
+  #avatar img,#avatar video{object-fit:contain;transform:scale(1.55)}
   .ring{display:none}
   #who{position:absolute;left:12px;bottom:52px;z-index:3;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.45)}
   #who p{color:rgba(255,255,255,.85)}
@@ -163,6 +163,7 @@
   #app.showText #reply,#app.showText #you,#app.showText .row,#app.showText .hint{opacity:1;pointer-events:auto;transform:none}
   #app.showText header{opacity:.25}
   #pairBox{position:relative;z-index:5;background:rgba(255,250,243,.94);border-radius:18px;padding:14px;margin-top:120px}
+#app.showText #callBtn{display:none}
 </style>
 </head>
 <body>
@@ -551,7 +552,7 @@ els.text.addEventListener("keydown", (e) => {
 });
 els.pairBtn.addEventListener("click", pair);
 let callMode=false;
-function toggleCall(){callMode=!callMode;const b=document.getElementById("callBtn");b.textContent=callMode?"Colgar":"Llamar";b.style.background=callMode?"#ef4444":"#22c55e";if(callMode){setStatus("Llamada: te escucho…","listening");startListening();}else{stopListening();setStatus("Llamada terminada.","ok");}}
+function toggleCall(){callMode=!callMode;const b=document.getElementById("callBtn");b.textContent=callMode?"Colgar":"Llamar";b.style.background=callMode?"#ef4444":"#22c55e";if(callMode){setStatus("Llamada: te escucho…","listening");startListening();setTimeout(()=>{if(callMode&&listening)stopListening();},9000);}else{stopListening();setStatus("Llamada terminada.","ok");}}
 document.getElementById("callBtn").addEventListener("click",toggleCall);
 
 let touchY=null;
